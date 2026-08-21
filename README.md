@@ -44,7 +44,22 @@ python ai_cost_tracker.py
 | `--db <path>` | 指定 Cherry Studio 数据库路径（默认自动探测） |
 | `--out <dir>` | 指定输出目录（默认 `./ai-cost-dashboard`） |
 | `--port <n>` | 实时模式端口（默认 8765，被占用自动顺延） |
-| `--rate <n>` | 美元→人民币汇率（默认 7.2，仅供参考） |
+| `--official <path>` | 指定 DeepSeek 官方导出的 `cost-*.csv`（文件或所在目录），金额以官方实际扣费(CNY)为准 |
+| `--rate <n>` | 美元→人民币汇率（默认 7.2，仅用于官方未覆盖的模型） |
+
+## 官方数据校准（推荐）
+
+Cherry Studio 本地库的 `cost` 是**按定价快照估算的**，与平台实际扣费可能有偏差。为了让金额更真实，可以在 DeepSeek 开放平台导出用量 CSV，仪表盘将**以官方实际扣费为准**覆盖金额：
+
+1. 在 [DeepSeek 开放平台](https://platform.deepseek.com) 用量信息页导出数据（会得到 `cost-*.csv`）
+2. 运行脚本时加 `--official <path>`（可指向 `cost-*.csv` 文件，或包含它的目录，自动取最新一份）：
+
+   ```bash
+   python ai_cost_tracker.py --official "D:\path\to\usage" --serve
+   ```
+
+- 官方覆盖 DeepSeek 模型的每日×模型实际扣费；官方没有的模型（如通过其他渠道/厂商）保留本地估算
+- 官方有但本地库缺失的日期会自动补占位记录，保证金额完整
 
 ## 数据来源
 

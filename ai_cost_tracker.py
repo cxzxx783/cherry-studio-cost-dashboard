@@ -86,24 +86,29 @@ def detect_db_path():
     return candidates[0]
 
 
-# 运行时由 apply_args() 根据 --db / --out / --rate 参数覆盖
+# 运行时由 apply_args() 根据 --db / --out / --official / --rate 参数覆盖
 DB_PATH = detect_db_path()
 OUTPUT_DIR = os.path.join(os.getcwd(), "ai-cost-dashboard")
+OFFICIAL_CSV = None   # DeepSeek 官方导出的 cost CSV(文件或目录),由 --official 指定
 
 
 def apply_args(argv=None):
     """解析命令行参数并更新全局配置。
-       --db <path>  指定 Cherry Studio 数据库(sqlite)文件
-       --out <dir>  指定输出目录(默认当前目录下的 ai-cost-dashboard)
-       --rate <n>   指定美元→人民币汇率(默认 7.2,仅供参考)
+       --db <path>       指定 Cherry Studio 数据库(sqlite)文件
+       --out <dir>       指定输出目录(默认当前目录下的 ai-cost-dashboard)
+       --official <path> 指定 DeepSeek 官方导出的 cost-*.csv(文件,或含它的目录),
+                         金额以官方实际扣费(CNY)为准
+       --rate <n>        指定美元→人民币汇率(默认 7.2,仅用于官方未覆盖的模型)
     """
-    global DB_PATH, OUTPUT_DIR, USD_CNY_RATE
+    global DB_PATH, OUTPUT_DIR, USD_CNY_RATE, OFFICIAL_CSV
     args = argv if argv is not None else sys.argv
     for i, a in enumerate(args):
         if a == "--db" and i + 1 < len(args):
             DB_PATH = args[i + 1]
         elif a == "--out" and i + 1 < len(args):
             OUTPUT_DIR = args[i + 1]
+        elif a == "--official" and i + 1 < len(args):
+            OFFICIAL_CSV = args[i + 1]
         elif a == "--rate" and i + 1 < len(args):
             try:
                 USD_CNY_RATE = float(args[i + 1])
@@ -140,12 +145,102 @@ def read_data(db_path):
             "model": model or "未知模型",
             "tokens": tokens or 0,
             "cost": cost or 0.0,
+            "cost_cny": cny(cost or 0.0),  # 本地估算的人民币金额(可被官方数据校准覆盖)
             "date": dt.strftime("%Y-%m-%d"),
             "month": dt.strftime("%Y-%m"),
             "datetime": dt,   # 完整时间对象，用于小时/峰谷分析
         })
     conn.close()
     return records
+
+
+# ── 官方数据校准(DeepSeek 导出的 cost CSV,以实际扣费为准) ──
+def norm(name):
+    """模型名归一化:对齐官方与本地库命名(deepseek-v4-flash == DeepSeek V4 Flash)。"""
+    return str(name).lower().replace(".", "").replace(" ", "-")
+
+
+# 官方模型名 → 仪表盘显示名
+OFFICIAL_MODEL_DISPLAY = {
+    "deepseek-v4-flash": "DeepSeek V4 Flash",
+    "deepseek-v4-pro": "DeepSeek V4 Pro",
+}
+
+
+def read_official_cost(path):
+    """读取 DeepSeek 官方导出的 cost-*.csv,返回 {(day, model_norm): cny}。
+    path 可以是 cost-*.csv 文件,或包含它的目录(目录时自动取最新一份)。
+    """
+    import csv
+    import glob
+    if os.path.isdir(path):
+        files = glob.glob(os.path.join(path, "cost-*.csv"))
+        if not files:
+            raise FileNotFoundError(f"在 {path} 目录未找到 cost-*.csv")
+        path = max(files, key=os.path.getmtime)  # 取最新导出
+    official = {}
+    with open(path, encoding="utf-8-sig") as f:
+        for r in csv.DictReader(f):
+            day = (r.get("start_time_iso") or "")[:10]
+            model = norm(r.get("model", ""))
+            if day and model and r.get("cost"):
+                official[(day, model)] = official.get((day, model), 0.0) + float(r["cost"])
+    return official
+
+
+def apply_official_calibration(records, official_map):
+    """用官方每日×模型实际扣费(CNY)校准本地记录金额。
+    官方每天每模型一个总额,按 token 占比分摊到该天该模型的每条记录;
+    官方未覆盖的模型(如其他厂商)保留本地估算;
+    官方有但本地缺失的日期会补占位记录,保证金额完整。
+    """
+    if not official_map:
+        return records
+    groups = defaultdict(list)
+    for r in records:
+        groups[(r["date"], norm(r["model"]))].append(r)
+    for (day, model), rs in groups.items():
+        total_cny = official_map.get((day, model))
+        if total_cny is None:
+            continue  # 官方未覆盖,保留本地估算
+        total_tokens = sum(r["tokens"] for r in rs)
+        if total_tokens > 0:
+            for r in rs:
+                r["cost_cny"] = total_cny * r["tokens"] / total_tokens
+        else:
+            share = total_cny / len(rs)
+            for r in rs:
+                r["cost_cny"] = share
+    # 官方有、本地缺失的(天×模型) → 补占位记录(金额为准,不影响 token 统计)
+    existing = set(groups.keys())
+    for (day, model), total_cny in official_map.items():
+        if (day, model) in existing:
+            continue
+        records.append({
+            "provider": "deepseek" if model.startswith("deepseek") else model,
+            "model": OFFICIAL_MODEL_DISPLAY.get(model, model),
+            "tokens": 0,
+            "cost": 0.0,
+            "cost_cny": total_cny,
+            "date": day,
+            "month": day[:7],
+            "datetime": datetime.strptime(day, "%Y-%m-%d"),
+        })
+    records.sort(key=lambda r: r["date"])
+    return records
+
+
+def load_official_map():
+    """加载官方 cost CSV 为 {(day, model): cny};无 --official 或读取失败时返回空 dict。"""
+    if not OFFICIAL_CSV:
+        return {}
+    try:
+        official = read_official_cost(OFFICIAL_CSV)
+        print(f"  [校准] 已加载官方账单: {len(official)} 条 每日×模型 实际花费(CNY)")
+        return official
+    except Exception as e:
+        print(f"  [校准] 跳过(无法读取官方账单): {e}")
+        return {}
 
 
 # ── 数据聚合 ──
@@ -156,15 +251,15 @@ def aggregate_data(records):
     today_str = datetime.now().strftime("%Y-%m-%d")
     month_str = datetime.now().strftime("%Y-%m")
 
-    total_cost = sum(r["cost"] for r in records)
+    total_cost = sum(r["cost_cny"] for r in records)   # 金额统一为 CNY(可被官方数据校准)
     total_tokens = sum(r["tokens"] for r in records)
     total_calls = len(records)
 
-    today_cost = sum(r["cost"] for r in records if r["date"] == today_str)
+    today_cost = sum(r["cost_cny"] for r in records if r["date"] == today_str)
     today_tokens = sum(r["tokens"] for r in records if r["date"] == today_str)
     today_calls = sum(1 for r in records if r["date"] == today_str)
 
-    month_cost = sum(r["cost"] for r in records if r["month"] == month_str)
+    month_cost = sum(r["cost_cny"] for r in records if r["month"] == month_str)
     month_tokens = sum(r["tokens"] for r in records if r["month"] == month_str)
 
     data_start = records[0]["date"]
@@ -172,14 +267,14 @@ def aggregate_data(records):
 
     stats = {
         "todayCost": round(today_cost, 4),
-        "todayCny": cny(today_cost),
+        "todayCny": round(today_cost, 4),
         "todayTokens": today_tokens,
         "todayCalls": today_calls,
         "monthCost": round(month_cost, 4),
-        "monthCny": cny(month_cost),
+        "monthCny": round(month_cost, 4),
         "monthTokens": month_tokens,
         "totalCost": round(total_cost, 4),
-        "totalCny": cny(total_cost),
+        "totalCny": round(total_cost, 4),
         "totalTokens": total_tokens,
         "totalCalls": total_calls,
         "dataStart": data_start,
@@ -191,7 +286,7 @@ def aggregate_data(records):
     for r in records:
         h = r["datetime"].hour
         hb = hourly[h]
-        hb["cost"] += r["cost"]
+        hb["cost"] += r["cost_cny"]
         hb["tokens"] += r["tokens"]
         hb["calls"] += 1
 
@@ -200,11 +295,11 @@ def aggregate_data(records):
         c = hourly[h]["cost"]
         t = hourly[h]["tokens"]
         n = hourly[h]["calls"]
-        per_m = (c * USD_CNY_RATE / t * 1_000_000) if t else 0.0
+        per_m = (c / t * 1_000_000) if t else 0.0   # c 已是 CNY
         hourly_list.append({
             "hour": h,
             "cost": round(c, 4),
-            "cny": round(cny(c), 4),
+            "cny": round(c, 4),
             "tokens": t,
             "calls": n,
             "perM": round(per_m, 4),   # ¥/百万token(有效单价)
@@ -212,10 +307,10 @@ def aggregate_data(records):
 
     # 最贵的单次调用(用于新维度卡片)
     if records:
-        top = max(records, key=lambda r: r["cost"])
+        top = max(records, key=lambda r: r["cost_cny"])
         top_call = {
-            "cost": round(top["cost"], 4),
-            "cny": cny(top["cost"]),
+            "cost": round(top["cost_cny"], 4),
+            "cny": round(top["cost_cny"], 4),
             "calls": top.get("calls", 1),
             "model": top["model"],
             "provider": top["provider"],
@@ -233,7 +328,7 @@ def aggregate_data(records):
     for r in records:
         d = daily_raw[r["date"]]
         p = d[r["provider"]]
-        p["cost"] += r["cost"]
+        p["cost"] += r["cost_cny"]
         p["tokens"] += r["tokens"]
         p["calls"] += 1
 
@@ -252,7 +347,7 @@ def aggregate_data(records):
     model_raw = defaultdict(lambda: {"cost": 0.0, "tokens": 0, "calls": 0, "provider": ""})
     for r in records:
         m = model_raw[r["model"]]
-        m["cost"] += r["cost"]
+        m["cost"] += r["cost_cny"]
         m["tokens"] += r["tokens"]
         m["calls"] += 1
         m["provider"] = r["provider"]
@@ -260,7 +355,7 @@ def aggregate_data(records):
     models = sorted(
         [{"model": k, "provider": v["provider"], "calls": v["calls"],
           "tokens": v["tokens"], "cost": round(v["cost"], 4),
-          "cny": cny(v["cost"])}
+          "cny": round(v["cost"], 4)}
          for k, v in model_raw.items()],
         key=lambda x: x["cost"], reverse=True
     )[:15]
@@ -269,19 +364,19 @@ def aggregate_data(records):
     provider_raw = defaultdict(lambda: {"cost": 0.0, "tokens": 0, "calls": 0})
     for r in records:
         p = provider_raw[r["provider"]]
-        p["cost"] += r["cost"]
+        p["cost"] += r["cost_cny"]
         p["tokens"] += r["tokens"]
         p["calls"] += 1
 
     providers = sorted(
-        [{"name": k, "cost": round(v["cost"], 4), "cny": cny(v["cost"]),
+        [{"name": k, "cost": round(v["cost"], 4), "cny": round(v["cost"], 4),
           "tokens": v["tokens"], "calls": v["calls"],
           "color": PROVIDER_COLORS.get(k, OTHER_COLOR)}
          for k, v in provider_raw.items()],
         key=lambda x: x["cost"], reverse=True
     )
 
-    stats["avgPerCall"] = round(avg_per_call * USD_CNY_RATE, 4)  # 平均每次花费(¥)
+    stats["avgPerCall"] = round(avg_per_call, 4)  # 平均每次花费(¥)
     stats["topCall"] = top_call
 
     return {
@@ -327,7 +422,7 @@ def build_html(data, server_mode=False):
           <td style="text-align:right">{p["tokens"]:,}</td>
           <td style="text-align:right">¥{p["cny"]}</td>
           <td style="text-align:right">{avg_tokens:,}</td>
-          <td style="text-align:right">¥{cny(avg_cost)}</td>
+          <td style="text-align:right">¥{avg_cost}</td>
         </tr>"""
 
     return f"""<!DOCTYPE html>
@@ -604,7 +699,7 @@ def build_html(data, server_mode=False):
       </tbody>
     </table>
     </div>
-    <div class="rate-note">* 费用按 1 USD ≈ ¥{USD_CNY_RATE} 折算，仅供参考</div>
+    <div class="rate-note">* DeepSeek 模型金额为官方实际扣费(CNY)；其他模型为本地估算(1 USD ≈ ¥{USD_CNY_RATE})</div>
   </div>
 
   <div style="text-align:center;margin:40px 0 20px;font-size:12px;color:var(--text-tertiary)">
@@ -1015,7 +1110,9 @@ def serve_mode():
         print(f"  [清理] 跳过旧实例清理: {e}")
 
     ensure_chartjs()
+    official_map = load_official_map()   # 官方账单(可选),供启动与 /api/data 共用
     records = read_data(DB_PATH)
+    records = apply_official_calibration(records, official_map)
     data = aggregate_data(records)
 
     # 先生成 HTML（server_mode=True）
@@ -1027,6 +1124,7 @@ def serve_mode():
                 # 实时读取数据库
                 try:
                     records = read_data(DB_PATH)
+                    records = apply_official_calibration(records, official_map)
                     data = aggregate_data(records)
                     resp = json.dumps(data, ensure_ascii=False).encode("utf-8")
                     self.send_response(200)
@@ -1124,6 +1222,9 @@ def main():
         print("[INFO] 读取数据...")
         records = read_data(DB_PATH)
         print(f"   共 {len(records)} 条记录")
+
+        # 用官方账单校准金额(可选,--official)
+        records = apply_official_calibration(records, load_official_map())
 
         print("[INFO] 聚合数据...")
         data = aggregate_data(records)
