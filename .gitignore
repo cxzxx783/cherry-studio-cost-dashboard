@@ -1,0 +1,10 @@
+# 生成的输出目录
+ai-cost-dashboard/
+
+# Python
+__pycache__/
+*.pyc
+
+# 系统
+.DS_Store
+Thumbs.db
