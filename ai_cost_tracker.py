@@ -1,4 +1,4 @@
-#!/d/Python/Python314/python
+#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
 AI 花费 & Token 仪表盘生成器
@@ -127,15 +127,19 @@ def read_data(db_path):
     if not os.path.exists(db_path):
         raise FileNotFoundError(f"数据库不存在: {db_path}")
     conn = sqlite3.connect(db_path)
-    cur = conn.cursor()
-    cur.execute("""
-        SELECT provider_name, model_name, total_tokens, cost, created_at
-        FROM ai_usage_record
-        WHERE provider_name IS NOT NULL
-        ORDER BY created_at ASC
-    """)
+    try:
+        cur = conn.cursor()
+        cur.execute("""
+            SELECT provider_name, model_name, total_tokens, cost, created_at
+            FROM ai_usage_record
+            WHERE provider_name IS NOT NULL
+            ORDER BY created_at ASC
+        """)
+        rows = cur.fetchall()
+    finally:
+        conn.close()   # 查询异常时也要释放连接(否则数据库文件被占用)
     records = []
-    for row in cur.fetchall():
+    for row in rows:
         provider, model, tokens, cost, ts_ms = row
         if not ts_ms:
             continue
@@ -150,7 +154,6 @@ def read_data(db_path):
             "month": dt.strftime("%Y-%m"),
             "datetime": dt,   # 完整时间对象，用于小时/峰谷分析
         })
-    conn.close()
     return records
 
 
@@ -1164,7 +1167,12 @@ def serve_mode():
                 self.end_headers()
 
         def log_message(self, format, *args):
-            print(f"  [SERVER] {args[0]} {args[1]} {args[2]}")
+            # 注意: 不能用 args[0..2] 定长取值——log_error 等路径只传 2 个参数,
+            # 取 args[2] 会 IndexError 打断请求处理。标准写法是 format % args。
+            try:
+                print(f"  [SERVER] {format % args}")
+            except Exception:
+                print(f"  [SERVER] {format}")
 
     port = DEFAULT_PORT
     # 解析 --port 参数
