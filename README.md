@@ -1,6 +1,6 @@
 # Cherry Studio 费用仪表盘 (Cherry Studio Cost Dashboard)
 
-[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg?style=flat)](LICENSE)
 
 本地 AI 花费 & Token 可视化仪表盘 —— 读取 Cherry Studio 的本地数据库，生成美观的交互式 HTML 图表。**纯本地运行，数据不上传，零第三方依赖。**
 
@@ -10,12 +10,12 @@
 
 ## 特性
 
-- 💰 今日 / 本月 / 累计花费与 Token 一目了然
-- 📊 多图表：每日花费趋势、厂商占比、模型使用排行、峰谷小时分析
-- 🕒 峰谷小时分析：找出一天中花钱最多的时段（按 ¥/百万 token 有效单价）
-- 🔄 实时模式：内置本地服务器 + 页面内一键刷新
-- 🌙 暗黑模式、移动端自适应
-- 🔒 纯本地：数据来自本机数据库，不联网、不上传；仅用 Python 标准库，零安装依赖
+- 今日 / 本月 / 累计花费与 Token 一目了然
+- 多图表：每日花费趋势、厂商占比、模型使用排行、峰谷小时分析
+- 峰谷小时分析：找出一天中花钱最多的时段（按 ¥/百万 token 有效单价）
+- 实时模式：内置本地服务器 + 页面内一键刷新
+- 暗黑模式、移动端自适应
+- 纯本地：数据来自本机数据库，不联网、不上传；仅用 Python 标准库，零安装依赖
 
 ## 快速开始
 
