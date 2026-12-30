@@ -1,5 +1,7 @@
 # Cherry Studio 费用仪表盘 (Cherry Studio Cost Dashboard)
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
 本地 AI 花费 & Token 可视化仪表盘 —— 读取 Cherry Studio 的本地数据库，生成美观的交互式 HTML 图表。**纯本地运行，数据不上传，零第三方依赖。**
 
 > 实时监控你在 Cherry Studio 里所有模型（DeepSeek / OpenAI / 通义千问 / Kimi / 智谱 / 本地 Ollama …）的真实花费。
@@ -83,7 +85,7 @@ Cherry Studio 本地库的 `cost` 是**按定价快照估算的**，与平台实
 
 ## 许可证
 
-MIT License
+[MITNC-1.0](LICENSE)（MIT + No Claude；`NC` 指 **No Claude** 而非非商业限制——除 Anthropic/Claude 及其关联方外，其他人可自由使用/修改/商用；完整条款见 [LICENSE](LICENSE)）。
 
 ---
 
